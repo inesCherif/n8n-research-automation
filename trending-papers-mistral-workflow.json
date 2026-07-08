@@ -1,0 +1,245 @@
+{
+  "name": "Multi-Source Trending Papers Digest (Mistral)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger-1",
+      "name": "Manual Trigger (Test)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [-600, 300]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger-1",
+      "name": "Schedule Trigger (Daily 8AM)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-600, 480]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://export.arxiv.org/api/query",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "search_query", "value": "cat:cs.AI OR cat:cs.LG OR cat:cs.CL" },
+            { "name": "sortBy", "value": "submittedDate" },
+            { "name": "sortOrder", "value": "descending" },
+            { "name": "max_results", "value": "10" }
+          ]
+        },
+        "options": {
+          "response": { "response": { "responseFormat": "text" } }
+        }
+      },
+      "id": "http-fetch-arxiv",
+      "name": "Fetch arXiv Papers",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-320, 180]
+    },
+    {
+      "parameters": { "dataPropertyName": "data" },
+      "id": "xml-to-json",
+      "name": "XML to JSON",
+      "type": "n8n-nodes-base.xml",
+      "typeVersion": 1,
+      "position": [-100, 180]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst feed = (raw.data && raw.data.feed) || raw.feed;\nconst entries = feed && feed.entry ? feed.entry : [];\n\nconst unwrap = (val) => Array.isArray(val) ? val[0] : val;\n\nreturn entries.map(entry => {\n  const authorsArr = entry.author || [];\n  const authors = authorsArr.map(a => unwrap(a.name)).join(', ');\n\n  const links = entry.link || [];\n  const htmlLink = links.find(l => l.$ && l.$.type === 'text/html');\n\n  let category = 'N/A';\n  if (entry.category && entry.category[0] && entry.category[0].$) {\n    category = entry.category[0].$.term;\n  }\n\n  return {\n    json: {\n      title: (unwrap(entry.title) || '').replace(/\\s+/g, ' ').trim(),\n      authors,\n      summary: (unwrap(entry.summary) || '').replace(/\\s+/g, ' ').trim(),\n      published: unwrap(entry.published),\n      link: htmlLink ? htmlLink.$.href : unwrap(entry.id),\n      category,\n      citationCount: null,\n      source: 'arXiv'\n    }\n  };\n});"
+      },
+      "id": "code-extract-arxiv",
+      "name": "Extract arXiv Papers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [120, 180]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.semanticscholar.org/graph/v1/paper/search/bulk",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "query", "value": "artificial intelligence OR machine learning OR large language model" },
+            { "name": "fields", "value": "title,abstract,url,authors,year,citationCount,publicationDate" },
+            { "name": "sort", "value": "publicationDate:desc" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http-fetch-s2",
+      "name": "Fetch Semantic Scholar Papers",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-320, 420]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst list = raw.data || [];\n\nreturn list.map(p => ({\n  json: {\n    title: p.title || '',\n    authors: (p.authors || []).map(a => a.name).join(', '),\n    summary: p.abstract || 'No abstract available',\n    published: p.publicationDate || (p.year ? String(p.year) : ''),\n    link: p.url || '',\n    category: 'Semantic Scholar',\n    citationCount: p.citationCount || 0,\n    source: 'Semantic Scholar'\n  }\n}));"
+      },
+      "id": "code-extract-s2",
+      "name": "Extract Semantic Scholar Papers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [120, 420]
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 2
+      },
+      "id": "merge-sources",
+      "name": "Merge Sources",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.1,
+      "position": [360, 300]
+    },
+    {
+      "parameters": {
+        "type": "simple",
+        "sortFieldsUi": {
+          "sortField": [
+            { "fieldName": "published", "order": "descending" }
+          ]
+        }
+      },
+      "id": "sort-papers",
+      "name": "Sort by Date",
+      "type": "n8n-nodes-base.sort",
+      "typeVersion": 1,
+      "position": [580, 300]
+    },
+    {
+      "parameters": { "maxItems": 8 },
+      "id": "limit-node",
+      "name": "Limit (Top 8)",
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [800, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.mistral.ai/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'mistral-small-latest', messages: [ { role: 'system', content: 'You are a research assistant who writes concise, insightful summaries of academic papers for a technical audience.' }, { role: 'user', content: 'Title: ' + $json.title + '\\n\\nAbstract: ' + $json.summary + '\\n\\nIn 3 short bullet points explain: 1) the core contribution, 2) why it matters, 3) who should care about it.' } ], temperature: 0.4 }) }}",
+        "options": {}
+      },
+      "id": "http-mistral-analysis",
+      "name": "Mistral AI Analysis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1020, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiResponse = $json.choices && $json.choices[0] ? $json.choices[0].message.content : 'No analysis available';\nconst original = $('Limit (Top 8)').item.json;\n\nreturn [{\n  json: {\n    ...original,\n    ai_analysis: aiResponse\n  }\n}];"
+      },
+      "id": "code-merge-analysis",
+      "name": "Merge AI Analysis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1240, 300]
+    },
+    {
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "papers",
+        "options": {}
+      },
+      "id": "aggregate-papers",
+      "name": "Aggregate Papers",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [1460, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const papers = $json.papers || [];\nlet report = `Trending Papers Digest - ${new Date().toDateString()}\\n\\n`;\n\npapers.forEach((p, i) => {\n  report += `${i + 1}. [${p.source}] ${p.title}\\n`;\n  report += `   Authors: ${p.authors}\\n`;\n  if (p.citationCount) report += `   Citations: ${p.citationCount}\\n`;\n  report += `   Link: ${p.link}\\n`;\n  report += `   AI Analysis:\\n   ${p.ai_analysis}\\n\\n`;\n});\n\nreturn [{\n  json: {\n    report,\n    paperCount: papers.length,\n    papers\n  }\n}];"
+      },
+      "id": "code-build-report",
+      "name": "Build Final Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1680, 300]
+    },
+    {
+      "parameters": {},
+      "id": "noop-done",
+      "name": "Done - Check Output Here",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1900, 300]
+    }
+  ],
+  "connections": {
+    "Manual Trigger (Test)": {
+      "main": [[
+        { "node": "Fetch arXiv Papers", "type": "main", "index": 0 },
+        { "node": "Fetch Semantic Scholar Papers", "type": "main", "index": 0 }
+      ]]
+    },
+    "Schedule Trigger (Daily 8AM)": {
+      "main": [[
+        { "node": "Fetch arXiv Papers", "type": "main", "index": 0 },
+        { "node": "Fetch Semantic Scholar Papers", "type": "main", "index": 0 }
+      ]]
+    },
+    "Fetch arXiv Papers": {
+      "main": [[{ "node": "XML to JSON", "type": "main", "index": 0 }]]
+    },
+    "XML to JSON": {
+      "main": [[{ "node": "Extract arXiv Papers", "type": "main", "index": 0 }]]
+    },
+    "Extract arXiv Papers": {
+      "main": [[{ "node": "Merge Sources", "type": "main", "index": 0 }]]
+    },
+    "Fetch Semantic Scholar Papers": {
+      "main": [[{ "node": "Extract Semantic Scholar Papers", "type": "main", "index": 0 }]]
+    },
+    "Extract Semantic Scholar Papers": {
+      "main": [[{ "node": "Merge Sources", "type": "main", "index": 1 }]]
+    },
+    "Merge Sources": {
+      "main": [[{ "node": "Sort by Date", "type": "main", "index": 0 }]]
+    },
+    "Sort by Date": {
+      "main": [[{ "node": "Limit (Top 8)", "type": "main", "index": 0 }]]
+    },
+    "Limit (Top 8)": {
+      "main": [[{ "node": "Mistral AI Analysis", "type": "main", "index": 0 }]]
+    },
+    "Mistral AI Analysis": {
+      "main": [[{ "node": "Merge AI Analysis", "type": "main", "index": 0 }]]
+    },
+    "Merge AI Analysis": {
+      "main": [[{ "node": "Aggregate Papers", "type": "main", "index": 0 }]]
+    },
+    "Aggregate Papers": {
+      "main": [[{ "node": "Build Final Report", "type": "main", "index": 0 }]]
+    },
+    "Build Final Report": {
+      "main": [[{ "node": "Done - Check Output Here", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}
