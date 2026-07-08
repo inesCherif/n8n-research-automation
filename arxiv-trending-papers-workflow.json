@@ -1,0 +1,193 @@
+{
+  "name": "arXiv Trending Papers Digest",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger-1",
+      "name": "Manual Trigger (Test)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [-400, 200]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger-1",
+      "name": "Schedule Trigger (Daily 8AM)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-400, 400]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://export.arxiv.org/api/query",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "search_query",
+              "value": "cat:cs.AI OR cat:cs.LG OR cat:cs.CL"
+            },
+            {
+              "name": "sortBy",
+              "value": "submittedDate"
+            },
+            {
+              "name": "sortOrder",
+              "value": "descending"
+            },
+            {
+              "name": "max_results",
+              "value": "10"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "http-fetch-arxiv",
+      "name": "Fetch arXiv Papers",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-120, 300]
+    },
+    {
+      "parameters": {
+        "dataPropertyName": "data"
+      },
+      "id": "xml-to-json",
+      "name": "XML to JSON",
+      "type": "n8n-nodes-base.xml",
+      "typeVersion": 1,
+      "position": [100, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst feed = (raw.data && raw.data.feed) || raw.feed;\nconst entries = feed && feed.entry ? feed.entry : [];\n\nconst unwrap = (val) => Array.isArray(val) ? val[0] : val;\n\nreturn entries.map(entry => {\n  const authorsArr = entry.author || [];\n  const authors = authorsArr.map(a => unwrap(a.name)).join(', ');\n\n  const links = entry.link || [];\n  const htmlLink = links.find(l => l.$ && l.$.type === 'text/html');\n\n  let category = 'N/A';\n  if (entry.category && entry.category[0] && entry.category[0].$) {\n    category = entry.category[0].$.term;\n  }\n\n  return {\n    json: {\n      title: (unwrap(entry.title) || '').replace(/\\s+/g, ' ').trim(),\n      authors,\n      summary: (unwrap(entry.summary) || '').replace(/\\s+/g, ' ').trim(),\n      published: unwrap(entry.published),\n      link: htmlLink ? htmlLink.$.href : unwrap(entry.id),\n      category\n    }\n  };\n});"
+      },
+      "id": "code-extract-papers",
+      "name": "Extract & Clean Papers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [320, 300]
+    },
+    {
+      "parameters": {
+        "maxItems": 5
+      },
+      "id": "limit-node",
+      "name": "Limit (Top 5)",
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [540, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'gpt-4o-mini', messages: [ { role: 'system', content: 'You are a research assistant who writes concise, insightful summaries of academic papers for a technical audience.' }, { role: 'user', content: 'Title: ' + $json.title + '\\n\\nAbstract: ' + $json.summary + '\\n\\nIn 3 short bullet points explain: 1) the core contribution, 2) why it matters, 3) who should care about it.' } ], temperature: 0.4 }) }}",
+        "options": {}
+      },
+      "id": "http-ai-analysis",
+      "name": "AI Analysis (per paper)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [760, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiResponse = $json.choices && $json.choices[0] ? $json.choices[0].message.content : 'No analysis available';\nconst original = $('Extract & Clean Papers').item.json;\n\nreturn [{\n  json: {\n    ...original,\n    ai_analysis: aiResponse\n  }\n}];"
+      },
+      "id": "code-merge-analysis",
+      "name": "Merge AI Analysis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [980, 300]
+    },
+    {
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "papers",
+        "options": {}
+      },
+      "id": "aggregate-papers",
+      "name": "Aggregate Papers",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [1200, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const papers = $json.papers || [];\nlet report = `Daily arXiv Digest - ${new Date().toDateString()}\\n\\n`;\n\npapers.forEach((p, i) => {\n  report += `${i + 1}. ${p.title}\\n`;\n  report += `   Authors: ${p.authors}\\n`;\n  report += `   Category: ${p.category}\\n`;\n  report += `   Link: ${p.link}\\n`;\n  report += `   AI Analysis:\\n   ${p.ai_analysis}\\n\\n`;\n});\n\nreturn [{\n  json: {\n    report,\n    paperCount: papers.length,\n    papers\n  }\n}];"
+      },
+      "id": "code-build-report",
+      "name": "Build Final Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1420, 300]
+    },
+    {
+      "parameters": {},
+      "id": "noop-done",
+      "name": "Done - Check Output Here",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1640, 300]
+    }
+  ],
+  "connections": {
+    "Manual Trigger (Test)": {
+      "main": [[{ "node": "Fetch arXiv Papers", "type": "main", "index": 0 }]]
+    },
+    "Schedule Trigger (Daily 8AM)": {
+      "main": [[{ "node": "Fetch arXiv Papers", "type": "main", "index": 0 }]]
+    },
+    "Fetch arXiv Papers": {
+      "main": [[{ "node": "XML to JSON", "type": "main", "index": 0 }]]
+    },
+    "XML to JSON": {
+      "main": [[{ "node": "Extract & Clean Papers", "type": "main", "index": 0 }]]
+    },
+    "Extract & Clean Papers": {
+      "main": [[{ "node": "Limit (Top 5)", "type": "main", "index": 0 }]]
+    },
+    "Limit (Top 5)": {
+      "main": [[{ "node": "AI Analysis (per paper)", "type": "main", "index": 0 }]]
+    },
+    "AI Analysis (per paper)": {
+      "main": [[{ "node": "Merge AI Analysis", "type": "main", "index": 0 }]]
+    },
+    "Merge AI Analysis": {
+      "main": [[{ "node": "Aggregate Papers", "type": "main", "index": 0 }]]
+    },
+    "Aggregate Papers": {
+      "main": [[{ "node": "Build Final Report", "type": "main", "index": 0 }]]
+    },
+    "Build Final Report": {
+      "main": [[{ "node": "Done - Check Output Here", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
